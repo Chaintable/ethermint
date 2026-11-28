@@ -542,10 +542,18 @@ func (t *CallTracer) ReplayResult(failure string) (dtypes.TraceResult, error) {
 	if len(t.callstack) != 1 {
 		return dtypes.TraceResult{}, fmt.Errorf("expected a completed root call, got %d frames", len(t.callstack))
 	}
-	if failure != "" && !t.callstack[0].failed() {
-		t.callstack[0].Error = failure
+	root := &t.callstack[0]
+	if failure != "" && !root.failed() {
+		// Discard the successful return data when the SDK rolls back the VM execution.
+		root.Output = nil
+		root.processOutput(nil, errors.New(failure), true)
 		t.traces, t.logs, t.errorTraces, t.errorLogs = nil, nil, nil, nil
 		t.CaptureTxEnd(0)
+	}
+	// OnStateSet may have observed writes to a cache that the SDK discarded.
+	storageContracts := []string{}
+	if !root.failed() {
+		storageContracts = t.GetStorageAddress()
 	}
 	logs := t.GetLogs()
 	sort.Slice(logs, func(i, j int) bool { return logs[i].LogIndex < logs[j].LogIndex })
@@ -555,7 +563,7 @@ func (t *CallTracer) ReplayResult(failure string) (dtypes.TraceResult, error) {
 		Events:           logs,
 		ErrorTraces:      t.GetErrorTraces(),
 		ErrorEvents:      t.GetErrorLogs(),
-		StorageContracts: t.GetStorageAddress(),
+		StorageContracts: storageContracts,
 	}, nil
 }
 
