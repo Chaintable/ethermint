@@ -201,6 +201,7 @@ func (t *CallTracer) CaptureStart(env *vm.EVM, from common.Address, to common.Ad
 	t.Evm = env
 	t.callstack = append(t.callstack, call)
 }
+
 func (t *CallTracer) CaptureEnter(typ vm.OpCode, from common.Address, to common.Address, input []byte, gas uint64, value *big.Int) {
 	toCopy := to
 	call := callFrame{
@@ -230,7 +231,7 @@ func (t *CallTracer) CaptureExit(output []byte, usedGas uint64, err error) {
 	// Pop call.
 	call := t.callstack[size-1]
 	t.callstack = t.callstack[:size-1]
-	size -= 1
+	size--
 
 	call.GasUsed = usedGas
 	call.processOutput(output, err, reverted)
@@ -255,16 +256,14 @@ func (t *CallTracer) CaptureEnd(output []byte, usedGas uint64, _ time.Duration, 
 	t.callstack[0].processOutput(output, err, reverted)
 }
 
-func (t *CallTracer) CaptureState(pc uint64, op vm.OpCode, gas, cost uint64, scope *vm.ScopeContext, rData []byte, opDepth int, err error) {
+func (t *CallTracer) CaptureState(_ uint64, op vm.OpCode, _, _ uint64, _ *vm.ScopeContext, _ []byte, _ int, _ error) {
 	if op == vm.SSTORE {
 		t.callstack[len(t.callstack)-1].SelfStorageChange = true
 		t.callstack[len(t.callstack)-1].StorageChange = true
 	}
 }
 
-func (t *CallTracer) CaptureFault(pc uint64, op vm.OpCode, gas, cost uint64, scope *vm.ScopeContext, depth int, err error) {
-
-}
+func (t *CallTracer) CaptureFault(uint64, vm.OpCode, uint64, uint64, *vm.ScopeContext, int, error) {}
 
 func setParentFailed(cf *callFrame, parentFailed bool) {
 	failed := cf.failed() || parentFailed
@@ -287,7 +286,7 @@ func setStorageChange(cf *callFrame) {
 	}
 }
 
-func (t *CallTracer) CaptureTxEnd(restGas uint64) {
+func (t *CallTracer) CaptureTxEnd(uint64) {
 	if len(t.callstack) < 1 {
 		return
 	}
@@ -442,7 +441,7 @@ func (t *CallTracer) GetErrorLogs() []dtypes.Event {
 
 func (t *CallTracer) GetStorageAddress() []string {
 	res := make([]string, 0, len(t.storageChanges))
-	for address, _ := range t.storageChanges {
+	for address := range t.storageChanges {
 		res = append(res, strings.ToLower(address.String()))
 	}
 	return res
@@ -452,9 +451,7 @@ func (t *CallTracer) ToStorageDiff() dtypes.TransactionStateDiff {
 	stateDiff := dtypes.TransactionStateDiff{}
 
 	deletedAccounts := sortedHashes(t.DeletedAccounts)
-	for _, hash := range deletedAccounts {
-		stateDiff.DeletedAccounts = append(stateDiff.DeletedAccounts, hash)
-	}
+	stateDiff.DeletedAccounts = append(stateDiff.DeletedAccounts, deletedAccounts...)
 
 	newAccountAddrs := make([]common.Hash, 0, len(t.NewAccounts))
 	for addr := range t.NewAccounts {
@@ -580,4 +577,4 @@ func (t *CallTracer) GetResult() (json.RawMessage, error) {
 	return json.Marshal(result)
 }
 
-func (t *CallTracer) Stop(err error) {}
+func (t *CallTracer) Stop(error) {}

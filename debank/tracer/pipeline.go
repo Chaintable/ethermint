@@ -38,7 +38,7 @@ func BuildPipelineTransaction(
 	baseFee *big.Int,
 	success bool,
 ) dtypes.Transaction {
-	var to = common.Address{}
+	var to common.Address
 	if tx.To() != nil {
 		to = *tx.To()
 	}
@@ -57,8 +57,7 @@ func BuildPipelineTransaction(
 		TransactionIndex: index,
 		Value:            (*hexutil.Big)(tx.Value()),
 	}
-	switch tx.Type() {
-	case ethtypes.DynamicFeeTxType:
+	if tx.Type() == ethtypes.DynamicFeeTxType {
 		transaction.GasFeeCap = tx.GasFeeCap()
 		transaction.GasTipCap = tx.GasTipCap()
 		// if the transaction has been mined, compute the effective gas price
