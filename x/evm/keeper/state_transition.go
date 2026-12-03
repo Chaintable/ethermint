@@ -34,6 +34,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
+	dtracer "github.com/evmos/ethermint/debank/tracer"
 )
 
 // NewEVM generates a go-ethereum VM from the provided Message fields and the chain parameters
@@ -129,6 +130,12 @@ func (k Keeper) GetHashFn(ctx sdk.Context) vm.GetHashFunc {
 	}
 }
 
+// SetTransactionTracer attaches an observer to signed messages on a private replay
+// keeper. Native ApplyMessage calls and gas estimation keep their own tracer.
+func (k *Keeper) SetTransactionTracer(factory func(common.Hash) vm.EVMLogger) {
+	k.transactionTracer = factory
+}
+
 // ApplyTransaction runs and attempts to perform a state transition with the given transaction (i.e Message), that will
 // only be persisted (committed) to the underlying KVStore if the transaction does not fail.
 //
@@ -177,7 +184,11 @@ func (k *Keeper) ApplyTransaction(ctx sdk.Context, tx *ethtypes.Transaction) (*t
 	}
 
 	// pass true to commit the StateDB
-	res, err := k.ApplyMessageWithConfig(tmpCtx, msg, nil, true, cfg, txConfig)
+	var observer vm.EVMLogger
+	if k.transactionTracer != nil {
+		observer = k.transactionTracer(tx.Hash())
+	}
+	res, err := k.ApplyMessageWithConfig(tmpCtx, msg, observer, true, cfg, txConfig)
 	if err != nil {
 		return nil, errorsmod.Wrap(err, "failed to apply ethereum core message")
 	}
@@ -330,13 +341,25 @@ func (k *Keeper) ApplyMessageWithConfig(ctx sdk.Context,
 	}
 
 	stateDB := statedb.New(ctx, k, txConfig)
+	switch t := tracer.(type) {
+	case *dtracer.CallTracer:
+		stateDB.SetHooks(&statedb.Hooks{
+			OnAccountSet:    t.OnAccountSet,
+			OnAccountDelete: t.OnAccountDelete,
+			OnStateSet:      t.OnStateSet,
+			OnCodeSet:       t.OnCodeSet,
+			OnLog:           t.OnLog,
+		})
+	case statedb.HooksProvider:
+		stateDB.SetHooks(t.GetHooks())
+	}
 	evm := k.NewEVM(ctx, msg, cfg, tracer, stateDB)
 
 	leftoverGas := msg.Gas()
 
 	// Allow the tracer captures the tx level events, mainly the gas consumption.
 	vmCfg := evm.Config()
-	if vmCfg.Debug {
+	if vmCfg.Debug || tracer != nil {
 		vmCfg.Tracer.CaptureTxStart(leftoverGas)
 		defer func() {
 			vmCfg.Tracer.CaptureTxEnd(leftoverGas)
@@ -419,6 +442,11 @@ func (k *Keeper) ApplyMessageWithConfig(ctx sdk.Context,
 	gasUsed := sdk.MaxDec(minimumGasUsed, sdk.NewDec(int64(temporaryGasUsed))).TruncateInt().Uint64()
 	// reset leftoverGas, to be used by the tracer
 	leftoverGas = msg.Gas() - gasUsed
+
+	// Populate debank tracer transaction data from core.Message
+	if dt, ok := tracer.(*dtracer.CallTracer); ok {
+		dt.OnTxEndFromMsg(msg, txConfig.TxHash, int64(txConfig.TxIndex), big.NewInt(int64(gasUsed)), cfg.BaseFee, vmErr == nil)
+	}
 
 	return &types.MsgEthereumTxResponse{
 		GasUsed: gasUsed,
