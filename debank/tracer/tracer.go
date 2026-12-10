@@ -536,6 +536,37 @@ func sortedHashes(m map[common.Hash]struct{}) []common.Hash {
 	return out
 }
 
+// ReplayResult finishes a signed message once DeliverTx has determined whether
+// the writes survived. Logs from nested calls are flattened in VM emission order.
+func (t *CallTracer) ReplayResult(failure string) (dtypes.TraceResult, error) {
+	if len(t.callstack) != 1 {
+		return dtypes.TraceResult{}, fmt.Errorf("expected a completed root call, got %d frames", len(t.callstack))
+	}
+	root := &t.callstack[0]
+	if failure != "" && !root.failed() {
+		// Discard the successful return data when the SDK rolls back the VM execution.
+		root.Output = nil
+		root.processOutput(nil, errors.New(failure), true)
+		t.traces, t.logs, t.errorTraces, t.errorLogs = nil, nil, nil, nil
+		t.CaptureTxEnd(0)
+	}
+	// OnStateSet may have observed writes to a cache that the SDK discarded.
+	storageContracts := []string{}
+	if !root.failed() {
+		storageContracts = t.GetStorageAddress()
+	}
+	logs := t.GetLogs()
+	sort.Slice(logs, func(i, j int) bool { return logs[i].LogIndex < logs[j].LogIndex })
+	return dtypes.TraceResult{
+		Transaction:      t.transaction,
+		Traces:           t.GetTraces(),
+		Events:           logs,
+		ErrorTraces:      t.GetErrorTraces(),
+		ErrorEvents:      t.GetErrorLogs(),
+		StorageContracts: storageContracts,
+	}, nil
+}
+
 func (t *CallTracer) GetResult() (json.RawMessage, error) {
 	result := &dtypes.TraceResult{
 		Transaction:      t.transaction,

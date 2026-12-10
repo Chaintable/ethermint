@@ -8,6 +8,8 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/eth/tracers"
 	dtypes "github.com/evmos/ethermint/debank/types"
+	evmtypes "github.com/evmos/ethermint/x/evm/types"
+	"github.com/stretchr/testify/require"
 )
 
 func testAddress(value byte) *common.Address {
@@ -133,4 +135,82 @@ func findTraceError(t *testing.T, traces []dtypes.Trace, address *common.Address
 	}
 	t.Fatalf("trace to %s not found", want)
 	return ""
+}
+
+func TestReplayResultLogOrderAndOuterRollback(t *testing.T) {
+	hash := common.HexToHash("0x1234")
+	tr := NewCallTracer(&tracers.Context{TxHash: hash})
+	tr.callstack = []callFrame{{
+		Type: vm.CALL,
+		Logs: []dtypes.Event{{Position: 0, LogIndex: 10}, {Position: 2, LogIndex: 12}},
+		Calls: []callFrame{{
+			Type:             vm.CALL,
+			PosInParentTrace: 1,
+			Logs:             []dtypes.Event{{LogIndex: 11}},
+		}},
+	}}
+	tr.CaptureTxEnd(0)
+	ok, err := tr.ReplayResult("")
+	if err != nil || len(ok.Events) != 3 {
+		t.Fatalf("success logs: %v, %v", ok.Events, err)
+	}
+	for i, l := range ok.Events {
+		if l.LogIndex != int64(i+10) {
+			t.Errorf("log[%d] index %d", i, l.LogIndex)
+		}
+	}
+	failed, err := tr.ReplayResult("exceeds block gas limit")
+	if err != nil || len(failed.Traces) != 0 || len(failed.Events) != 0 || len(failed.ErrorEvents) != 3 || len(failed.ErrorTraces) != 2 {
+		t.Fatalf("outer rollback: %+v, %v", failed, err)
+	}
+	if failed.ErrorTraces[0].Error != "exceeds block gas limit" || failed.ErrorTraces[1].Error != "parent call failed" {
+		t.Fatalf("errors: %+v", failed.ErrorTraces)
+	}
+	for _, l := range failed.ErrorEvents {
+		if l.LogIndex != 0 {
+			t.Fatalf("rolled-back log has index %d", l.LogIndex)
+		}
+	}
+}
+
+func TestReplayRolledBackCreate(t *testing.T) {
+	for _, failure := range []string{"exceeds block gas limit", evmtypes.ErrPostTxProcessing.Error()} {
+		t.Run(failure, func(t *testing.T) {
+			addr := testAddress(1)
+			tr := NewCallTracer(&tracers.Context{})
+			tr.callstack = []callFrame{{Type: vm.CREATE, To: addr, Output: []byte{0x60, 0x2a}}}
+			tr.OnStateSet(*addr, common.Hash{}, []byte{1})
+			tr.CaptureTxEnd(0)
+
+			executed, err := tr.ReplayResult("")
+			require.NoError(t, err)
+			require.Equal(t, []string{strings.ToLower(addr.Hex())}, executed.StorageContracts)
+			require.Equal(t, "0x602a", executed.Traces[0].Output.String())
+
+			rolledBack, err := tr.ReplayResult(failure)
+			require.NoError(t, err)
+			require.Empty(t, rolledBack.StorageContracts)
+			require.Empty(t, rolledBack.Traces)
+			require.Len(t, rolledBack.ErrorTraces, 1)
+			root := rolledBack.ErrorTraces[0]
+			require.Equal(t, failure, root.Error)
+			require.Equal(t, common.Address{}.Hex(), root.To)
+			require.Equal(t, "0x", root.Output.String())
+		})
+	}
+}
+
+func TestReplayPreservesCreateRevertData(t *testing.T) {
+	tr := NewCallTracer(&tracers.Context{})
+	frame := callFrame{Type: vm.CREATE, To: testAddress(1)}
+	frame.processOutput([]byte{0xde, 0xad}, vm.ErrExecutionReverted, true)
+	tr.callstack = []callFrame{frame}
+	tr.CaptureTxEnd(0)
+
+	result, err := tr.ReplayResult(vm.ErrExecutionReverted.Error())
+	require.NoError(t, err)
+	require.Len(t, result.ErrorTraces, 1)
+	require.Equal(t, vm.ErrExecutionReverted.Error(), result.ErrorTraces[0].Error)
+	require.Equal(t, common.Address{}.Hex(), result.ErrorTraces[0].To)
+	require.Equal(t, "0xdead", result.ErrorTraces[0].Output.String())
 }
