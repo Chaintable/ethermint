@@ -59,6 +59,8 @@ type API struct {
 	// Failures are not cached — the next call will retry.
 	moduleAddrsMu sync.Mutex
 	moduleAddrs   []common.Address
+
+	executor BlockExecutor
 }
 
 // NewAPI creates a new API definition for the tracing methods of the Ethereum service.
@@ -335,7 +337,25 @@ func (api *API) DebankBlockRaw(ctx context.Context, blockNrOrHash rpctypes.Block
 	return out, nil
 }
 
+// BlockExecutor serves trace_debankBlock by replaying the whole block on its
+// parent state in the chain application.
+type BlockExecutor interface {
+	DebankBlock(ctx context.Context, blockNrOrHash rpctypes.BlockNumberOrHash) (*rpctypes.DebankOutPutJs, error)
+}
+
+// SetBlockExecutor replaces the event-based trace_debankBlock implementation.
+func (api *API) SetBlockExecutor(executor BlockExecutor) { api.executor = executor }
+
 func (api *API) DebankBlock(ctx context.Context, blockNrOrHash rpctypes.BlockNumberOrHash) (*rpctypes.DebankOutPutJs, error) {
+	if api.executor != nil {
+		out, err := api.executor.DebankBlock(ctx, blockNrOrHash)
+		if err != nil {
+			return nil, err
+		}
+		LatestBlockNumber.Update(int64(out.Header.Number.ToInt().Uint64()))
+		LatestBlockTime.Update(int64(out.Header.Timestamp))
+		return out, nil
+	}
 	output, err := api.DebankBlockRaw(ctx, blockNrOrHash)
 	if err != nil {
 		return nil, err

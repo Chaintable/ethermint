@@ -40,6 +40,7 @@ import (
 	"github.com/cometbft/cometbft/proxy"
 	rpcclient "github.com/cometbft/cometbft/rpc/client"
 	"github.com/cometbft/cometbft/rpc/client/local"
+	"github.com/cometbft/cometbft/store"
 	"github.com/cosmos/cosmos-sdk/client"
 	"github.com/cosmos/cosmos-sdk/client/flags"
 	"github.com/cosmos/cosmos-sdk/codec"
@@ -58,6 +59,7 @@ import (
 
 	"github.com/evmos/ethermint/indexer"
 	ethdebug "github.com/evmos/ethermint/rpc/namespaces/ethereum/debug"
+	"github.com/evmos/ethermint/rpc/namespaces/ethereum/trace"
 	"github.com/evmos/ethermint/server/config"
 	srvflags "github.com/evmos/ethermint/server/flags"
 	ethermint "github.com/evmos/ethermint/types"
@@ -300,6 +302,24 @@ func DBProviderFromAppOpts(appOpts types.AppOptions) node.DBProvider {
 	}
 }
 
+// recordStateDB keeps the handle Comet opens for its state store.
+func recordStateDB(provider node.DBProvider, stateDB *dbm.DB) node.DBProvider {
+	return func(ctx *node.DBContext) (dbm.DB, error) {
+		db, err := provider(ctx)
+		if err == nil && ctx.ID == "state" {
+			*stateDB = db
+		}
+		return db, err
+	}
+}
+
+// blockReplayer is implemented by applications that can serve trace_debankBlock
+// by replaying blocks from the node's own block and state stores. A nil
+// executor keeps the event-based implementation.
+type blockReplayer interface {
+	BlockExecutor(blocks *store.BlockStore, stateDB dbm.DB) (trace.BlockExecutor, error)
+}
+
 // legacyAminoCdc is used for the legacy REST API
 func startInProcess(ctx *server.Context, clientCtx client.Context, opts StartOptions) (err error) {
 	cfg := ctx.Config
@@ -375,6 +395,8 @@ func startInProcess(ctx *server.Context, clientCtx client.Context, opts StartOpt
 	var (
 		tmNode   *node.Node
 		gRPCOnly = ctx.Viper.GetBool(srvflags.GRPCOnly)
+		stateDB  dbm.DB
+		executor trace.BlockExecutor
 	)
 
 	if gRPCOnly {
@@ -390,13 +412,18 @@ func startInProcess(ctx *server.Context, clientCtx client.Context, opts StartOpt
 			nodeKey,
 			proxy.NewLocalClientCreator(app),
 			genDocProvider,
-			DBProviderFromAppOpts(ctx.Viper),
+			recordStateDB(DBProviderFromAppOpts(ctx.Viper), &stateDB),
 			node.DefaultMetricsProvider(cfg.Instrumentation),
 			ctx.Logger.With("server", "node"),
 		)
 		if err != nil {
 			logger.Error("failed init node", "error", err.Error())
 			return err
+		}
+		if r, ok := app.(blockReplayer); ok {
+			if executor, err = r.BlockExecutor(tmNode.BlockStore(), stateDB); err != nil {
+				return err
+			}
 		}
 
 		if err := tmNode.Start(); err != nil {
@@ -575,7 +602,7 @@ func startInProcess(ctx *server.Context, clientCtx client.Context, opts StartOpt
 
 		tmEndpoint := "/websocket"
 		tmRPCAddr := cfg.RPC.ListenAddress
-		httpSrv, httpSrvDone, err = StartJSONRPC(ctx, clientCtx, tmRPCAddr, tmEndpoint, &config, idxer)
+		httpSrv, httpSrvDone, err = StartJSONRPC(ctx, clientCtx, tmRPCAddr, tmEndpoint, &config, idxer, executor)
 		if err != nil {
 			return err
 		}

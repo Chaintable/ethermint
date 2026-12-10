@@ -16,6 +16,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	ethrpc "github.com/ethereum/go-ethereum/rpc"
 	"github.com/evmos/ethermint/rpc"
 
+	"github.com/evmos/ethermint/rpc/namespaces/ethereum/trace"
 	"github.com/evmos/ethermint/server/config"
 	ethermint "github.com/evmos/ethermint/types"
 )
@@ -40,6 +42,7 @@ func StartJSONRPC(ctx *server.Context,
 	tmEndpoint string,
 	config *config.Config,
 	indexer ethermint.EVMTxIndexer,
+	executor trace.BlockExecutor,
 ) (*http.Server, chan struct{}, error) {
 	tmWsClient := ConnectTmWS(tmRPCAddr, tmEndpoint, ctx.Logger)
 
@@ -62,6 +65,18 @@ func StartJSONRPC(ctx *server.Context,
 	rpcAPIArr := config.JSONRPC.API
 
 	apis := rpc.GetRPCAPIs(ctx, clientCtx, tmWsClient, allowUnprotectedTxs, indexer, rpcAPIArr)
+	if executor != nil {
+		found := false
+		for _, api := range apis {
+			if t, ok := api.Service.(*trace.API); ok {
+				t.SetBlockExecutor(executor)
+				found = true
+			}
+		}
+		if !found {
+			return nil, nil, fmt.Errorf("block replay requires the %s JSON-RPC namespace", rpc.TraceNamespace)
+		}
+	}
 
 	for _, api := range apis {
 		if err := rpcServer.RegisterName(api.Namespace, api.Service); err != nil {
